@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#FFFFFF">
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="manifest" href="manifest.webmanifest">
@@ -310,7 +311,7 @@ window.__KVBOOT(function(){
 
 /* ---------- utilitaires ---------- */
 var SB={url:'https://ggkdikvprvbyacizhfjp.supabase.co',key:'sb_publishable_4-zI66V4USe4jMEd8padrA_wg3jMC-E'};   /* renseigné à la publication : adresse et clé publique Supabase */
-var APP_VER='v81',APP_BUILD=45;
+var APP_VER='v82',APP_BUILD=46;
 var SYNC_ON=!!SB.url;
 var KEY=SYNC_ON?'interkin-data-v1':'fflexy-pos-demo-v2';
 var DEMO=SYNC_ON?'':' <span class="demo">Démo</span>';
@@ -504,7 +505,8 @@ function stockOverviewHTML(){
    +'<div id="stockOv">'+stockOvList()+'</div>'
    +'<div class="hint" style="margin-top:10px">Touchez un article pour voir ses points de vente, les plus en difficulté en premier. Alerte rouge sous '+STOCK_RED+' % de la quantité reçue, orange sous '+STOCK_ORANGE+' %.</div>'}
 
-var unit=function(g){return g&&g.unit?g.unit:'g'};
+var unit=function(g){var u=g&&g.unit?String(g.unit).replace(/[<>&"'`\\]/g,'').slice(0,12):'';return u||'g'};
+var safeLogo=function(u){return typeof u==='string'&&/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+\/=]+$/.test(u)?u:''};
 var qn=function(n,dp){var k=Math.pow(10,dp),x=Math.round(n*k)/k,p=String(x).split('.');p[0]=p[0].replace(/\B(?=(\d{3})+(?!\d))/g,' ');return p.join(',')};
 var parseDec=function(s){var v=parseFloat(String(s==null?'':s).replace(',','.'));return isNaN(v)?NaN:v};
 var r6=function(x){return Math.round(x*1e6)/1e6};
@@ -577,7 +579,7 @@ function finalizeSale(){
     Sync.rpc('spend_points',{p_cust:c.cust.id,p_amount:c.pu,p_sale:res.sid,p_lid:res.lid,p_ts:res.ts,p_note:res.note}).then(function(r){
       if(done){if(r&&r.ok)Sync.rpc('release_points',{p_lid:res.lid}).catch(function(){});return}
       done=true;clearTimeout(tm);liveChk=false;
-      if(!r||!r.ok){var b=r&&r.balance!=null?Math.max(0,Number(r.balance)):0;U.pts=String(Math.floor(b*100)/100);render();toast(r&&r.error?r.error:'Solde réel : '+fmt(b)+' pts. Les points ont été ajustés, vérifiez avant de valider.','bad');return}
+      if(!r||!r.ok){var b=r&&r.balance!=null?Math.max(0,Number(r.balance)):0;U.pts=String(Math.floor(b*100)/100);render();if(r&&r.error&&/Code secret/.test(r.error)){U.usePoints=false;U.unlocked=false;U.pts='';render()}toast(r&&r.error?r.error:'Solde réel : '+fmt(b)+' pts. Les points ont été ajustés, vérifiez avant de valider.','bad');return}
       doFinalize(res)
     }).catch(function(e){if(done)return;done=true;clearTimeout(tm);liveChk=false;
       if(e&&e.status===404){toast('Paiement en points impossible : la fonction de réservation (spend_points) est absente sur le serveur. Installez le patch 4 puis le patch 5 dans Supabase.','bad');return}
@@ -727,7 +729,7 @@ function ticketCanvas(s,cb){
     if(img)x.drawImage(img,Math.round((CW-iw)/2),PAD,iw,ih-14);
     L.forEach(function(t,i){x.fillText(t,PAD,PAD+ih+i*lh)});
     cb(c)}
-  if(br.logo){var im=new Image();im.onload=function(){draw(im)};im.onerror=function(){draw(null)};im.src=br.logo}else draw(null);
+  if(safeLogo(br.logo)){var im=new Image();im.onload=function(){draw(im)};im.onerror=function(){draw(null)};im.src=safeLogo(br.logo)}else draw(null);
 }
 function waNumber(ph){var d=digits(ph||'');if(!d)return '';if(d.charAt(0)==='0')d='243'+d.slice(1);return d}
 
@@ -778,6 +780,7 @@ function renderPin(){
 function pinKey(v){
   if(!P)return;
   if(v==='cancel'){var cb=P.onCancel;P=null;renderPin();if(cb)cb();return}
+  if(P.busy&&v!=='cancel')return;
   if(v==='del'){P.digits=P.digits.slice(0,-1);P.msg='';renderPin();return}
   if(P.digits.length>=4)return;
   P.digits+=v;renderPin();
@@ -786,10 +789,19 @@ function pinKey(v){
 function pinSubmit(){
   if(!P)return;var pin=P.digits;
   if(P.mode==='verify'){
-    if(P.verify(pin)){var ok=P.onOk;P=null;renderPin();ok(pin)}
-    else{P.tries++;P.digits='';
-      if(P.tries>=3){var cb=P.onCancel;P=null;renderPin();toast('Trop d’essais. Utilisation des points annulée.');if(cb)cb();return}
-      P.msg='Code incorrect. '+(3-P.tries)+' essai(s) restant(s).';renderPin()}
+    var verdict=function(r){
+      var good=r===true||(r&&r.ok===true);
+      if(good){var ok=P.onOk;P=null;renderPin();ok(pin)}
+      else{P.tries++;P.digits='';
+        if(P.tries>=3||(r&&r.locked)){var cb=P.onCancel;P=null;renderPin();toast(r&&r.error?r.error:'Trop d’essais. Utilisation des points annulée.','bad');if(cb)cb();return}
+        P.msg='Code incorrect. '+(3-P.tries)+' essai(s) restant(s).';renderPin()}
+    };
+    var vr=P.verify(pin);
+    if(vr&&typeof vr.then==='function'){
+      var PP=P;if(PP.busy)return;PP.busy=true;PP.msg='Vérification…';renderPin();
+      vr.then(function(r){if(P!==PP)return;PP.busy=false;verdict(r)},function(e){if(P!==PP)return;PP.busy=false;PP.digits='';PP.msg=(e&&e.message)?String(e.message):'Connexion impossible. Réessayez.';renderPin()});
+      return}
+    verdict(vr)
   }else{
     if(P.step===1){P.first=pin;P.step=2;P.digits='';P.msg='';renderPin()}
     else if(pin===P.first){var ok2=P.onOk;P=null;renderPin();ok2(pin)}
@@ -823,7 +835,7 @@ function vOpen(mode){
      +(c.change>=100?'<label class="lbl" for="vav" style="text-align:left">Monnaie disponible en caisse (FC)</label><input id="vav" class="inp" inputmode="numeric" data-i="vav" autocomplete="off" placeholder="Laisser vide si toute la monnaie est disponible">':'');
   }else h+='<h3>Quitter le mode client</h3><div class="muted small" style="text-align:center">Le vendeur tape son code.</div>';
   if(num)h+='<div class="dots" id="vdots" style="min-height:20px"></div>';
-  else h+='<div class="note" style="margin-top:12px;text-align:left">Votre code contient des lettres : demandez au propriétaire de le remplacer par un code de 4 à 6 chiffres.</div><input id="vcode" type="password" class="inp" style="margin-top:10px" autocomplete="off" placeholder="Code vendeur">';
+  else h+='<div class="note" style="margin-top:12px;text-align:left">Votre code contient des lettres : demandez au propriétaire de le remplacer par un code de 6 chiffres.</div><input id="vcode" type="password" class="inp" style="margin-top:10px" autocomplete="off" placeholder="Code vendeur">';
   h+='<div class="pin-msg" id="vmsg" role="alert"></div>';
   if(num){var k='';['1','2','3','4','5','6','7','8','9'].forEach(function(n){k+='<button data-a="vk" data-v="'+n+'" aria-label="'+n+'">'+n+'</button>'});
     k+='<button class="fn" data-a="vk" data-v="clr">Effacer</button><button data-a="vk" data-v="0" aria-label="0">0</button><button class="fn" data-a="vk" data-v="del" aria-label="Retour">⌫</button>';
@@ -927,7 +939,7 @@ var ICON={
 function viewLogin(){
   var opts=S.pdvs.map(function(p){return '<option value="'+p.id+'"'+((U.lpdv||(S.pdvs[0]&&S.pdvs[0].id))===p.id?' selected':'')+'>'+esc(p.name)+'</option>'}).join('');
   return '<div class="login"><div class="brand">Interkin'+DEMO+'</div><h1>Ouvrir une session</h1>'
-   +'<p class="muted" style="margin:0 0 20px">Entrez votre numéro et votre code (4 à 6 chiffres). Le propriétaire utilise « ABC » pour son mot de passe.</p>'
+   +'<p class="muted" style="margin:0 0 20px">Entrez votre numéro et votre code (chiffres). Le propriétaire utilise « ABC » pour son mot de passe.</p>'
    +'<div class="card"><label class="lbl" for="lph">Numéro de téléphone</label><input id="lph" class="inp" inputmode="tel" autocomplete="username" placeholder="ex. 0811100001">'
    +'<label class="lbl" for="lpw">Code vendeur</label>'+pwField('lpw','current-password',true)+''
    +(S.pdvs.length?'<label class="lbl" for="lpdv">Point de vente (propriétaire seulement)</label><select id="lpdv" class="sel" data-c="lpdv">'+opts+'</select>':'')
@@ -1540,7 +1552,7 @@ function profitDetail(list,title,ca,uid){
     +'<button class="btn primary wide" style="margin-top:12px" data-a="closeModal">Fermer</button>');
 }
 function showTicket(s,fresh){
-  openModal('<h3>'+(fresh?'Vente enregistrée ✓':'Ticket N° '+pad(s.no))+'</h3>'+(s.cancelled?'<div class="note bad"><b>Vente annulée</b> le '+dstr(s.cancelled.ts)+' à '+tstr(s.cancelled.ts)+' par '+esc(s.cancelled.byName)+'. Motif : '+esc(s.cancelled.reason)+'</div>':'')+'<div class="paper">'+(brand().logo?'<img src="'+brand().logo+'" alt="Logo" style="display:block;margin:0 auto 8px;width:'+Math.min(100,Math.round((brand().lw||384)/384*100))+'%;height:auto;image-rendering:pixelated">':'')+'<pre>'+esc(ticketLines(s).join('\n'))+'</pre></div>'
+  openModal('<h3>'+(fresh?'Vente enregistrée ✓':'Ticket N° '+pad(s.no))+'</h3>'+(s.cancelled?'<div class="note bad"><b>Vente annulée</b> le '+dstr(s.cancelled.ts)+' à '+tstr(s.cancelled.ts)+' par '+esc(s.cancelled.byName)+'. Motif : '+esc(s.cancelled.reason)+'</div>':'')+'<div class="paper">'+(safeLogo(brand().logo)?'<img src="'+safeLogo(brand().logo)+'" alt="Logo" style="display:block;margin:0 auto 8px;width:'+Math.min(100,Math.round((brand().lw||384)/384*100))+'%;height:auto;image-rendering:pixelated">':'')+'<pre>'+esc(ticketLines(s).join('\n'))+'</pre></div>'
    +'<p class="hint" style="margin:10px 0 0;text-align:center">Aperçu au format 58 mm (32 colonnes).</p>'
    +'<div class="row" style="margin-top:14px"><button class="btn grow" data-a="copyTicket" data-id="'+s.id+'">Copier</button><button class="btn grow" data-a="printTicket">Imprimer</button></div>'
    +(s.cancelled?'':'<button class="btn wide" style="margin-top:10px" data-a="shareTicket" data-id="'+s.id+'">Envoyer sur WhatsApp (image)</button>'+(function(){var c=s.custId?S.customers.find(function(z){return z.id===s.custId}):null;return c&&c.phone?'<p class="hint" style="margin:6px 0 0;text-align:center">Dans WhatsApp, choisissez le contact : '+esc(c.name)+' · '+esc(c.phone)+'</p>':''})())
@@ -1568,7 +1580,7 @@ function manageGen(){
   h+='<h2 class="h">Facture : logo et devise</h2><div class="card"><label class="lbl" for="bname">Nom imprimé en haut du ticket (facultatif, laissez vide pour ne rien imprimer)</label><input id="bname" class="inp" data-i="bname" maxlength="32" value="'+esc(br.name)+'">'
    +'<label class="lbl" for="bslogan">Devise (slogan)</label><input id="bslogan" class="inp" data-i="bslogan" maxlength="64" value="'+esc(br.slogan)+'" placeholder="ex. Le goût qui vous fidélise">'
    +'<label class="lbl" for="blogo">Logo (image, imprimée en noir et blanc)</label><input id="blogo" type="file" accept="image/*" class="inp" data-c="blogo">'
-   +(br.logo?'<div class="paper" style="margin-top:10px"><img src="'+br.logo+'" alt="Logo" style="display:block;margin:0 auto;width:'+Math.min(100,Math.round((br.lw||384)/384*100))+'%;height:auto;image-rendering:pixelated"></div><button class="btn wide" style="margin-top:8px" data-a="rmLogo">Retirer le logo</button>':'')
+   +(safeLogo(br.logo)?'<div class="paper" style="margin-top:10px"><img src="'+safeLogo(br.logo)+'" alt="Logo" style="display:block;margin:0 auto;width:'+Math.min(100,Math.round((br.lw||384)/384*100))+'%;height:auto;image-rendering:pixelated"></div><button class="btn wide" style="margin-top:8px" data-a="rmLogo">Retirer le logo</button>':'')
    +'<div class="hint" style="margin-top:8px">Le logo est réduit à 384 points de large (58 mm) et converti en noir et blanc pour l’imprimante thermique. Le logo s’imprime en haut du ticket et la devise en bas.</div></div>';
   h+='<h2 class="h">Intrants</h2><div class="card"><label class="lbl" for="mg">Marge d’erreur de consommation (%)</label><div class="row"><input id="mg" class="inp grow" inputmode="decimal" data-i="dn" value="'+String(S.margin).replace('.',',')+'"><button class="btn primary" data-a="saveMargin">Enregistrer</button></div><label class="lbl" for="cwk" style="margin-top:12px">Eau de nettoyage par service (kg, comptée dans « Eau puisée » des rapports)</label><div class="row"><input id="cwk" class="inp grow" inputmode="decimal" data-i="dn" placeholder="Ex. 10" value="'+(S.cleanW?String(S.cleanW).replace('.',','):'')+'"><button class="btn primary" data-a="saveClean">Enregistrer</button></div>'
    +'<div class="hint" style="margin-top:6px">Un comptage dont l’écart dépasse cette marge déclenche une alerte.</div>'
@@ -1766,7 +1778,7 @@ function staffView(){
    +'<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap" id="sellerChips">'+chip('all','Tous')+chip('open','Service ouvert')+chip('locked','Verrouillés')+'</div><div id="sellerList">'+sellerListHTML()+'</div>';
   h+='<h2 class="h">Créer un compte vendeur</h2><div class="card"><label class="lbl" for="nsn">Nom</label><input id="nsn" class="inp" maxlength="40">'
    +'<label class="lbl" for="nsp">Numéro de téléphone (identifiant)</label><input id="nsp" class="inp" inputmode="tel">'
-   +'<label class="lbl" for="nspw">Code du vendeur (4 à 6 chiffres) : sert à ouvrir la session et à valider les factures</label>'+pwField('nspw','off',true)+''
+   +'<label class="lbl" for="nspw">Code du vendeur (6 chiffres) : sert à ouvrir la session et à valider les factures</label>'+pwField('nspw','off',true)+''
    +pdvSelect('nspd',S.pdvs[0]&&S.pdvs[0].id)+'<label class="lbl" for="nssh">Poste</label><select id="nssh" class="sel"><option value="matin">Matin</option><option value="soir">Soir</option></select>'
    +'<button class="btn primary wide" style="margin-top:14px" data-a="addSeller">Créer le compte</button>'
    +'<div class="hint" style="margin-top:8px">Seul le propriétaire crée, modifie ou supprime les comptes. Le vendeur se connecte avec ce numéro et ce mot de passe.</div></div>';
@@ -1867,7 +1879,7 @@ var A={
     var nm=$('#nsn').value.trim(),ph=digits($('#nsp').value),pw=$('#nspw').value,pdv=$('#nspd').value,sh=$('#nssh').value;
     if(!nm){toast('Saisissez le nom du vendeur.');return}
     if(ph.length<9){toast('Numéro de téléphone trop court.');return}
-    if(!/^\d{4,6}$/.test(pw)){toast('Le code du vendeur doit contenir de 4 à 6 chiffres.');return}
+    if(!/^\d{6}$/.test(pw)){toast('Le code du vendeur doit contenir exactement 6 chiffres.');return}
     if(S.users.some(function(x){return x.phone===ph})){toast('Ce numéro a déjà un compte.');return}
     if(SYNC_ON){Sync.rpc('create_seller',{p_phone:ph,p_password:pw,p_name:nm,p_shift:sh,p_pdv:pdv}).then(function(){logEv('seller_new','Compte vendeur créé : '+nm+' ('+ph+')');save();return Sync.profiles()}).then(function(){render();toast('Compte créé.')}).catch(function(er){toast(Sync.msg(er),'bad')});return}
     var id='u'+nid();S.users.push({id:id,name:nm,phone:ph,pw:hashPw(pw,id),role:'seller',shift:sh,pdvId:pdv});
@@ -1946,8 +1958,8 @@ var A={
   copyLink:function(){var i=$('clink');if(!i)return;var ok=function(){toast('Lien copié.')};
     try{navigator.clipboard.writeText(i.value).then(ok,function(){i.select();document.execCommand('copy');ok()})}catch(e){i.select();try{document.execCommand('copy')}catch(e2){}ok()}},
   syncNow:function(){if(!SYNC_ON)return;toast('Synchronisation…');Sync.cycle().then(function(){render()})},
-  pwSeller:function(d){var u=userById(d.id);if(!u)return;openModal('<h3>Nouveau mot de passe</h3><p class="muted" style="margin:0 0 10px">'+esc(u.role==='owner'?'Compte propriétaire':u.name)+'</p><label class="lbl" for="npw">'+(u.role==='owner'?'Mot de passe (6 caractères minimum)':'Nouveau code (4 à 6 chiffres)')+'</label>'+pwField('npw','off',u.role!=='owner')+'<div class="row" style="margin-top:14px"><button class="btn grow" data-a="closeModal">Annuler</button><button class="btn primary grow" data-a="pwDo" data-id="'+u.id+'">Enregistrer</button></div>')},
-  pwDo:function(d){var u=userById(d.id),pw=$('#npw').value;if(!u)return;if(u.role!=='owner'){if(!/^\d{4,6}$/.test(pw)){toast('Le code doit contenir de 4 à 6 chiffres.');return}}else if(pw.length<6){toast('6 caractères minimum.');return}
+  pwSeller:function(d){var u=userById(d.id);if(!u)return;openModal('<h3>Nouveau mot de passe</h3><p class="muted" style="margin:0 0 10px">'+esc(u.role==='owner'?'Compte propriétaire':u.name)+'</p><label class="lbl" for="npw">'+(u.role==='owner'?'Mot de passe (6 caractères minimum)':'Nouveau code (6 chiffres)')+'</label>'+pwField('npw','off',u.role!=='owner')+'<div class="row" style="margin-top:14px"><button class="btn grow" data-a="closeModal">Annuler</button><button class="btn primary grow" data-a="pwDo" data-id="'+u.id+'">Enregistrer</button></div>')},
+  pwDo:function(d){var u=userById(d.id),pw=$('#npw').value;if(!u)return;if(u.role!=='owner'){if(!/^\d{6}$/.test(pw)){toast('Le code doit contenir exactement 6 chiffres.');return}}else if(pw.length<6){toast('6 caractères minimum.');return}
     if(SYNC_ON){Sync.rpc('set_password',{p_id:u.id,p_password:pw}).then(function(){logEv('seller_pw','Mot de passe changé : '+u.name);save();closeModal();toast('Mot de passe modifié.')}).catch(function(er){toast(Sync.msg(er),'bad')});return}
     u.pw=hashPw(pw,u.id);logEv('seller_pw','Mot de passe changé : '+u.name);save();closeModal();toast('Mot de passe modifié.')},
   delPdv:function(d,e){var pd=pdvById(d.id),btn=e.target.closest('button');if(!pd)return;
@@ -1985,7 +1997,12 @@ var A={
     if(!U.online){toast('Hors ligne : points indisponibles.','bad');return}
     var cust=curCust();if(!cust)return;
     if(!U.cart.length){toast('Ajoutez d’abord des produits au panier.');return}
-    openPin({mode:'verify',title:'Code secret du client',sub:cust.name,verify:function(p){return hashPin(p,cust.id)===cust.pin},
+    openPin({mode:'verify',title:'Code secret du client',sub:cust.name,verify:function(p){
+      var local=function(){return !!cust.pin&&hashPin(p,cust.id)===cust.pin};
+      if(!SYNC_ON)return local();
+      return Sync.rpc('verify_customer_pin',{p_cust:cust.id,p_pin:p}).then(function(r){
+        if(r&&r.nopin)return local();          /* ancien client sans code côté serveur */
+        return r||false},function(e){if(e&&e.status===404)return local();throw e})},
       onOk:function(){U.usePoints=true;U.unlocked=true;U.pts=String(r2(Math.min(balance(cust.id),cartTotal())));refreshPay();scrollToSec('#paySec')}});
   },
   quick:function(d){U.cash=d.v==='exact'?String(calc().minCash):String(d.v);refreshPay()},
@@ -2008,7 +2025,7 @@ var A={
     if(S.customers.some(function(c){return digits(c.phone).slice(-9)===digits(phone).slice(-9)})){toast('Ce numéro est déjà enregistré.');return}
     if(!M.pin){toast('Le code secret du client est obligatoire.');return}
     var id='c'+nid();
-    S.customers.push({id:id,name:name,phone:phone,sponsorId:M.sp||null,pin:hashPin(M.pin,id),createdAt:Date.now()});if(SYNC_ON)Sync.setPin(id,M.pin);save();
+    var nc={id:id,name:name,phone:phone,sponsorId:M.sp||null,createdAt:Date.now()};if(!SYNC_ON)nc.pin=hashPin(M.pin,id);S.customers.push(nc);if(SYNC_ON)Sync.setPin(id,M.pin);save();
     closeModal();toast('Client enregistré : '+name);
     if(U.tab==='sale'){U.client=id;U.usePoints=false;U.unlocked=false;U.keep=false;refreshSale()}else render();
   },
@@ -2166,12 +2183,25 @@ var A={
     var ph=digits($('#bph').value),pn=digits($('#bpin').value),out=$('#balRes');U.balTries=U.balTries||{};
     var c=ph.length>=9?S.customers.filter(function(x){return digits(x.phone).slice(-9)===ph.slice(-9)})[0]:null;
     var key=c?c.id:'?'+ph;
-    if((U.balTries[key]||0)>=3){out.innerHTML='<div class="note bad" style="margin-top:12px">Trop d’essais. Demandez à un vendeur de faire réinitialiser votre code secret.</div>';return}
-    if(!c||hashPin(pn,c.id)!==c.pin){U.balTries[key]=(U.balTries[key]||0)+1;out.innerHTML='<div class="note bad" style="margin-top:12px">Numéro ou code incorrect.</div>';return}
-    U.balTries[key]=0;
-    var led=S.ledger.filter(function(l){return l.acc===c.id}).slice(-10).reverse();
-    out.innerHTML='<div class="card" style="margin-top:12px"><div class="muted small">'+esc(c.name)+'</div><div class="v pts" style="font:600 28px/1.2 var(--font-head)">'+fmt(balance(c.id))+' points</div><div class="small muted">1 point = 1 FC · vos points n’expirent jamais</div></div>'
-      +(led.length?'<div class="card" style="margin-top:10px">'+led.map(function(l){return '<div class="item"><div class="grow small">'+esc(l.note)+'<div class="muted">'+dstr(l.ts)+'</div></div><b class="num '+(l.pts>0?'good':'bad')+'">'+(l.pts>0?'+':'')+fmt(l.pts)+'</b></div>'}).join('')+'</div>':'')},
+    var bad=function(m){out.innerHTML='<div class="note bad" style="margin-top:12px">'+esc(m||'Numéro ou code incorrect.')+'</div>'};
+    var show=function(name,bal,led){
+      out.innerHTML='<div class="card" style="margin-top:12px"><div class="muted small">'+esc(name)+'</div><div class="v pts" style="font:600 28px/1.2 var(--font-head)">'+fmt(bal)+' points</div><div class="small muted">1 point = 1 FC · vos points n’expirent jamais</div></div>'
+      +(led.length?'<div class="card" style="margin-top:10px">'+led.map(function(l){return '<div class="item"><div class="grow small">'+esc(l.note)+'<div class="muted">'+dstr(l.ts)+'</div></div><b class="num '+(l.pts>0?'good':'bad')+'">'+(l.pts>0?'+':'')+fmt(l.pts)+'</b></div>'}).join('')+'</div>':'')};
+    var local=function(){
+      if(!c||!c.pin||hashPin(pn,c.id)!==c.pin){U.balTries[key]=(U.balTries[key]||0)+1;bad();return}
+      U.balTries[key]=0;
+      show(c.name,balance(c.id),S.ledger.filter(function(l){return l.acc===c.id}).slice(-10).reverse())};
+    if((U.balTries[key]||0)>=3){bad('Trop d’essais. Demandez à un vendeur de faire réinitialiser votre code secret.');return}
+    if(!SYNC_ON){local();return}
+    /* mode serveur : le code est vérifié par le serveur (aucune empreinte de code n'est gardée sur le terminal) */
+    if(!U.online){bad('Connexion internet requise pour consulter le solde.');return}
+    out.innerHTML='<div class="note" style="margin-top:12px">Vérification…</div>';
+    Sync.rpc('client_balance',{p_phone:ph,p_pin:pn}).then(function(r){
+      if(r&&!r.error){U.balTries[key]=0;show(r.name,Number(r.balance)||0,(r.history||[]).map(function(h){return {note:h.note,ts:h.ts,pts:Number(h.pts)||0}}));return}
+      if(c&&c.pin){local();return}           /* ancien client sans code côté serveur */
+      U.balTries[key]=(U.balTries[key]||0)+1;bad(r&&r.error)
+    }).catch(function(e){if(c&&c.pin)local();else bad(Sync.msg(e))})
+  },
   rcp:function(d){U.rcp=d.v;render()},
   svcCons:function(d){var l,ttl,sub;
     if(d.id==='out'){var ids=String(d.p).split(','),a=+d.a1,b=+d.b1,inS={};S.shifts.forEach(function(h){if(ids.indexOf(h.pdvId)>=0)svcSales(h).forEach(function(x){inS[x.id]=1})});l=live(S.sales).filter(function(x){return ids.indexOf(x.pdvId)>=0&&x.ts>=a&&x.ts<b&&!inS[x.id]});ttl='Ventes hors service';sub=l.length+' vente(s)'}
@@ -2213,7 +2243,7 @@ var A={
 function resetPinFlow(custId,reqId){
   var c=custById(custId);if(!c)return;
   openPin({mode:'create',title:'',t1:'Choisissez votre NOUVEAU code',t2:'Confirmez votre nouveau code',sub:'Compte de '+c.name+'. L’ancien code n’est pas demandé : saisissez 4 chiffres de votre choix.',onOk:function(pin){
-    c.pin=hashPin(pin,c.id);if(SYNC_ON)Sync.setPin(c.id,pin);S.resets.forEach(function(r){if(r.custId===custId&&resetActive(r)){r.status='done';r.doneAt=Date.now()}});save();
+    if(SYNC_ON){delete c.pin;Sync.setPin(c.id,pin)}else c.pin=hashPin(pin,c.id);S.resets.forEach(function(r){if(r.custId===custId&&resetActive(r)){r.status='done';r.doneAt=Date.now()}});save();
     toast('Code secret de '+c.name+' réinitialisé.');if(U.tab==='manage')render()}});
 }
 
